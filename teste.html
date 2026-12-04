@@ -65,7 +65,6 @@
   .ano-nav button:disabled { opacity:.35; cursor:default; }
   .ano-nav.on-dark { color:#fff; }
   .ano-nav.on-dark button { color:#fff; border-color:rgba(255,255,255,.55); }
-  tr.projecao td { color:#aaa !important; font-style:italic; font-weight:400 !important; }
 </style>
 </head>
 <body>
@@ -81,6 +80,7 @@
 
 <div class="tabs">
   <button class="tab active" data-tab="GASTOS">Gastos</button>
+  <button class="tab" data-tab="FLUXO">Fluxo de caixa</button>
   <button class="tab" data-tab="RENDA">Renda</button>
   <button class="tab" data-tab="GRAFICOS">Gráficos</button>
   <button class="tab" data-tab="APRESENTACAO">Apresentação</button>
@@ -90,11 +90,6 @@
 
 <div id="gastosSection">
   <div id="faturaResumoWrap" style="margin-bottom:16px;"></div>
-
-  <div class="subsection">
-    <h3>Fatura por cartão (mês atual e próximos)</h3>
-    <div id="faturaCartaoWrap"></div>
-  </div>
 
   <button class="toggle-hist" id="btnConfigCartoes" style="margin-bottom:12px;">⚙ Configurar fechamento dos cartões</button>
   <div id="configCartoesWrap" style="display:none; margin-bottom:16px;"></div>
@@ -145,6 +140,18 @@
   <button class="toggle-hist" id="btnLimparDuplicados" style="margin-top:8px;">🧹 Remover lançamentos duplicados</button>
 </div>
 
+<div id="fluxoSection" style="display:none;">
+  <h3>Entradas, saídas e saldo por mês</h3>
+  <p style="font-size:12px; color:#aaa; margin-top:-4px;">
+    Saída = débito/PIX/boleto no mês da compra + parcelas de cartão vencendo naquele mês.
+  </p>
+  <div id="fluxoWrap"></div>
+
+  <div class="subsection">
+    <h3>Fatura por cartão (mês atual e próximos)</h3>
+    <div id="faturaCartaoWrap"></div>
+  </div>
+</div>
 
 <div id="rendaSection" style="display:none;">
   <form id="formRenda">
@@ -526,13 +533,26 @@ function parcelasDoGasto(g){
   return lista;
 }
 
-// Visão CAIXA: cada gasto vira uma ou mais "parcelas", cada uma no mês em que sai da conta.
-// Débito/PIX/Boleto = 1 item no mês da compra. Cartão = 1 item por parcela, a partir do mês da fatura.
+function calcularFluxoPorMes(){
+  const mapa = {}; // mes -> { entradas, saidas }
+  function garantir(mes){ if(!mapa[mes]) mapa[mes] = { entradas:0, saidas:0 }; return mapa[mes]; }
+
+  renda.forEach(r => { garantir(mesDe(r.data)).entradas += r.valor; });
+  gastos.forEach(g => {
+    parcelasDoGasto(g).forEach(p => { garantir(p.mes).saidas += p.valor; });
+  });
+
+  return Object.keys(mapa).sort().map(mes => ({
+    mes, entradas: mapa[mes].entradas, saidas: mapa[mes].saidas, saldo: mapa[mes].entradas - mapa[mes].saidas
+  }));
+}
+
+// Visão CAIXA da aba Gastos: cada gasto vira uma ou mais parcelas, cada uma no mês em que sai da conta.
 function itensCaixa(){
   const lista = [];
   gastos.forEach(g => {
     parcelasDoGasto(g).forEach(p => {
-      lista.push({ mes: p.mes, valor: p.valor, id: g.id, categoria: g.categoria, subcategoria: g.subcategoria, formaPagamento: g.formaPagamento });
+      lista.push({ mes: p.mes, valor: p.valor, id: g.id, categoria: g.categoria, subcategoria: g.subcategoria });
     });
   });
   return lista;
@@ -552,12 +572,14 @@ function calcularComprometidoFuturo(){
 function render(){
   document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
   document.getElementById("gastosSection").style.display = tab === "GASTOS" ? "block" : "none";
+  document.getElementById("fluxoSection").style.display = tab === "FLUXO" ? "block" : "none";
   document.getElementById("rendaSection").style.display = tab === "RENDA" ? "block" : "none";
   document.getElementById("graficosSection").style.display = tab === "GRAFICOS" ? "block" : "none";
   document.getElementById("apresentacaoSection").style.display = tab === "APRESENTACAO" ? "block" : "none";
 
   const subtitles = {
     GASTOS: "Lance cada gasto do dia. Categoria já vem pré-cadastrada.",
+    FLUXO: "O que realmente entra e sai da sua conta, mês a mês.",
     RENDA: "Salário e outras entradas de dinheiro.",
     GRAFICOS: "Compare meses e veja onde seu gasto mais mudou.",
     APRESENTACAO: "Visão geral do ano, pronta pra apresentar."
@@ -565,9 +587,11 @@ function render(){
   document.getElementById("subtitle").textContent = subtitles[tab];
 
   if(tab === "GASTOS") renderResumoGastos();
+  else if(tab === "FLUXO") renderResumoFluxo();
   else if(tab === "RENDA") renderResumoRenda();
 
-  if(tab === "GASTOS"){ renderGraficoCategoriaMes(); renderMatrizCategoriaMes(); renderHistoricoGastos(); renderFaturaResumoGastos(); renderFatura(); }
+  if(tab === "GASTOS"){ renderGraficoCategoriaMes(); renderMatrizCategoriaMes(); renderHistoricoGastos(); renderFaturaResumoGastos(); }
+  else if(tab === "FLUXO"){ renderFluxo(); renderFatura(); }
   else if(tab === "RENDA"){ renderRenda(); }
   else if(tab === "GRAFICOS"){ renderGraficosComparativos(); }
   else if(tab === "APRESENTACAO"){ renderApresentacao(); }
@@ -579,7 +603,7 @@ function popularFiltrosGraficos(){
   const nomesMes = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
   function labelMes(m){ const [a,mm] = m.split("-"); return nomesMes[parseInt(mm,10)-1] + "/" + a; }
 
-  const mesesComDado = [...new Set(itensCaixa().map(i => i.mes))].filter(m => m <= mesAtual).sort().reverse();
+  const mesesComDado = [...new Set(gastos.map(g => mesDe(g.data)))].sort().reverse();
   if(!mesesComDado.includes(mesAtual)) mesesComDado.unshift(mesAtual);
 
   const selA = document.getElementById("g2_mesA");
@@ -607,8 +631,6 @@ function renderGraficosComparativos(){
 
   const mesA = document.getElementById("g2_mesA").value;
   const mesB = document.getElementById("g2_mesB").value;
-  const mesAtualG = hoje().slice(0,7);
-  const caixa = itensCaixa();
   const periodo = document.getElementById("g2_periodo").value;
   const categoriaFiltro = document.getElementById("g2_categoria").value;
 
@@ -619,11 +641,11 @@ function renderGraficosComparativos(){
   document.getElementById("g2_tituloFormaPagamento").textContent = "Por forma de pagamento: " + labelMes(mesA) + " x " + labelMes(mesB);
 
   // ---- 1) Barras horizontais do mês A (ranqueado, maior pro menor) ----
-  const gastosMesA = caixa.filter(i => i.mes === mesA);
+  const gastosMesA = gastos.filter(g => mesDe(g.data) === mesA);
   const porCategoriaA = {};
   gastosMesA.forEach(g => { porCategoriaA[g.categoria] = (porCategoriaA[g.categoria]||0) + g.valor; });
   const totalMesA = Object.values(porCategoriaA).reduce((a,b)=>a+b, 0);
-  const listaBarras = Object.entries(porCategoriaA).filter(([,v]) => v > 0).sort((a,b) => b[1]-a[1]);
+  const listaBarras = Object.entries(porCategoriaA).sort((a,b) => b[1]-a[1]);
   const maxBarra = Math.max(...listaBarras.map(([,v]) => v), 1);
   let htmlBarras = '';
   if(listaBarras.length === 0){
@@ -645,10 +667,10 @@ function renderGraficosComparativos(){
 
   // ---- 2) Evolução por mês (respeita período e categoria isolada) ----
   const totalPorMes = {};
-  caixa.forEach(i => {
-    if(categoriaFiltro && i.categoria !== categoriaFiltro) return;
-    if(i.mes > mesAtualG) return; // parcelas futuras não entram na evolução
-    totalPorMes[i.mes] = (totalPorMes[i.mes]||0) + Number(i.valor);
+  gastos.forEach(g => {
+    if(categoriaFiltro && g.categoria !== categoriaFiltro) return;
+    const m = mesDe(g.data);
+    totalPorMes[m] = (totalPorMes[m]||0) + Number(g.valor);
   });
   let mesesOrdenados = Object.keys(totalPorMes).sort();
   if(periodo !== "all"){
@@ -657,7 +679,7 @@ function renderGraficosComparativos(){
   const maxEvolucao = Math.max(...mesesOrdenados.map(m => totalPorMes[m]), 1);
   let htmlEvolucao = '<div style="display:flex; align-items:flex-end; gap:8px; height:140px; padding:8px 4px; overflow-x:auto;">';
   mesesOrdenados.forEach(m => {
-    const altura = Math.max(0, Math.round((totalPorMes[m] / maxEvolucao) * 110));
+    const altura = Math.round((totalPorMes[m] / maxEvolucao) * 110);
     htmlEvolucao += `<div style="flex:1; min-width:38px; text-align:center;">
       <div style="font-size:10px; color:#777; margin-bottom:4px;">${fmt(totalPorMes[m])}</div>
       <div style="background:#185FA5; border-radius:4px 4px 0 0; height:${altura}px;"></div>
@@ -668,7 +690,7 @@ function renderGraficosComparativos(){
   document.getElementById("graf2EvolucaoWrap").innerHTML = mesesOrdenados.length ? htmlEvolucao : '<div class="empty">Sem dados ainda.</div>';
 
   // ---- 3) Comparativo por categoria: mês A x mês B ----
-  const gastosMesB = caixa.filter(i => i.mes === mesB);
+  const gastosMesB = gastos.filter(g => mesDe(g.data) === mesB);
   const porCategoriaB = {};
   gastosMesB.forEach(g => { porCategoriaB[g.categoria] = (porCategoriaB[g.categoria]||0) + g.valor; });
   const todasCategorias = [...new Set([...Object.keys(porCategoriaA), ...Object.keys(porCategoriaB)])]
@@ -685,12 +707,12 @@ function renderGraficosComparativos(){
         <div style="font-size:13px; margin-bottom:3px;">${cat}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
           <div style="width:56px; font-size:11px; color:#aaa;">${labelMes(mesB)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vB/maxComparativo*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vB/maxComparativo*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; color:#777;">${fmt(vB)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
           <div style="width:56px; font-size:11px; color:#185FA5;">${labelMes(mesA)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vA/maxComparativo*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vA/maxComparativo*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; font-weight:600;">${fmt(vA)}</div>
         </div>
       </div>`;
@@ -727,10 +749,10 @@ function renderGraficosComparativos(){
 
   // ---- 5) Renda x gasto ao longo do tempo ----
   const gastoPorMes = {};
-  caixa.forEach(i => { if(i.mes > mesAtualG) return; gastoPorMes[i.mes] = (gastoPorMes[i.mes]||0) + Number(i.valor); });
+  gastos.forEach(g => { const m = mesDe(g.data); gastoPorMes[m] = (gastoPorMes[m]||0) + Number(g.valor); });
   const rendaPorMes = {};
   renda.forEach(r => { const m = mesDe(r.data); rendaPorMes[m] = (rendaPorMes[m]||0) + Number(r.valor); });
-  let mesesRG = [...new Set([...Object.keys(gastoPorMes), ...Object.keys(rendaPorMes)])].filter(m => m <= mesAtualG).sort();
+  let mesesRG = [...new Set([...Object.keys(gastoPorMes), ...Object.keys(rendaPorMes)])].sort();
   if(periodo !== "all"){ mesesRG = mesesRG.slice(-parseInt(periodo,10)); }
   const maxRG = Math.max(...mesesRG.map(m => Math.max(gastoPorMes[m]||0, rendaPorMes[m]||0)), 1);
   let htmlRG = '';
@@ -747,11 +769,11 @@ function renderGraficosComparativos(){
       htmlRG += `<div style="margin-bottom:10px;">
         <div style="font-size:12px; margin-bottom:3px;">${labelMes(m)}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${Math.max(0, vR/maxRG*100)}%; background:#0F6E56; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${(vR/maxRG*100)}%; background:#0F6E56; height:100%; border-radius:4px;"></div></div>
           <div style="width:90px; text-align:right; font-size:11px; color:#0F6E56;">${fmt(vR)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${Math.max(0, vG/maxRG*100)}%; background:#c0392b; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${(vG/maxRG*100)}%; background:#c0392b; height:100%; border-radius:4px;"></div></div>
           <div style="width:90px; text-align:right; font-size:11px; color:#c0392b;">${fmt(vG)}</div>
         </div>
       </div>`;
@@ -777,12 +799,12 @@ function renderGraficosComparativos(){
         <div style="font-size:13px; margin-bottom:3px;">${f}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
           <div style="width:56px; font-size:11px; color:#aaa;">${labelMes(mesB)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vB/maxForma*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vB/maxForma*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; color:#777;">${fmt(vB)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
           <div style="width:56px; font-size:11px; color:#185FA5;">${labelMes(mesA)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vA/maxForma*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vA/maxForma*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; font-weight:600;">${fmt(vA)}</div>
         </div>
       </div>`;
@@ -806,7 +828,7 @@ function renderApresentacao(){
   // ano atual: só até o mês atual (realizado); ano passado: tudo; ano futuro: tudo (projetado)
   const limite = ehFuturo ? "9999-12" : (ehAtual ? mesAtualStr : "9999-12");
 
-  // ---- Gastos: usa a parcela real de cada mês (visão caixa, igual ao resto do painel), ----
+  // ---- Gastos: usa a parcela real de cada mês (mesma lógica do Fluxo de caixa), ----
   // não o valor cheio da compra — assim bate com o que realmente sai da conta.
   const gastoPorMes = {};
   const categoriaPorMes = {}; // mes -> { categoria -> valor }
@@ -916,10 +938,7 @@ function renderApresentacao(){
       <th style="text-align:right; padding:8px;">Saldo</th>
       <th style="text-align:right; padding:8px;">Acumulado</th>
     </tr></thead><tbody>`;
-  // No ano atual: a tabela mostra os meses realizados e, depois, os meses futuros
-  // que já têm parcelas lançadas (inclusive de anos seguintes), marcados como projeção.
-  const mesesTabela = ehAtual ? mesesVisiveis.filter(m => m <= mesAtualStr) : mesesVisiveis;
-  mesesTabela.forEach(m => {
+  mesesVisiveis.forEach(m => {
     const vR = rendaPorMes[m] || 0;
     const vG = gastoPorMes[m] || 0;
     const s = vR - vG;
@@ -932,25 +951,8 @@ function renderApresentacao(){
       <td style="padding:8px; text-align:right; color:#777;">${fmt(acumulado)}</td>
     </tr>`;
   });
-  if(ehAtual){
-    const futuroPorMes = {};
-    gastos.forEach(g => parcelasDoGasto(g).forEach(p => {
-      if(p.mes > mesAtualStr) futuroPorMes[p.mes] = (futuroPorMes[p.mes] || 0) + p.valor;
-    }));
-    Object.keys(futuroPorMes).sort().forEach(m => {
-      const vG = futuroPorMes[m];
-      const [aa, mm] = m.split("-");
-      htmlTabela += `<tr class="projecao" style="border-bottom:1px solid #f0f0ee;">
-      <td style="padding:8px;">${nomesMes[parseInt(mm,10)-1]}/${aa.slice(2)} (projeção)</td>
-      <td style="padding:8px; text-align:right;">—</td>
-      <td style="padding:8px; text-align:right;">${fmt(vG)}</td>
-      <td style="padding:8px; text-align:right;">${fmt(-vG)}</td>
-      <td style="padding:8px; text-align:right;">—</td>
-    </tr>`;
-    });
-  }
   htmlTabela += `<tr style="background:#f7f7f5; font-weight:600;">
-      <td style="padding:8px;">${ehAtual ? "TOTAL (realizado)" : "TOTAL"}</td>
+      <td style="padding:8px;">TOTAL</td>
       <td style="padding:8px; text-align:right;">${fmt(totalRenda)}</td>
       <td style="padding:8px; text-align:right;">${fmt(totalGasto)}</td>
       <td style="padding:8px; text-align:right;">${fmt(saldo)}</td>
@@ -980,6 +982,27 @@ function renderResumoGastos(){
       <div class="card">
         <div class="label">Total de lançamentos</div>
         <div class="value">${gastos.length}</div>
+      </div>
+    </div>`;
+}
+
+function renderResumoFluxo(){
+  const fluxo = calcularFluxoPorMes();
+  const mesAtual = hoje().slice(0,7);
+  const doMes = fluxo.find(f => f.mes === mesAtual) || { entradas:0, saidas:0, saldo:0 };
+  document.getElementById("summaryWrap").innerHTML = `
+    <div class="summary">
+      <div class="card">
+        <div class="label">Entradas este mês</div>
+        <div class="value pos">${fmt(doMes.entradas)}</div>
+      </div>
+      <div class="card">
+        <div class="label">Saídas este mês</div>
+        <div class="value neg">${fmt(doMes.saidas)}</div>
+      </div>
+      <div class="card">
+        <div class="label">Saldo do mês</div>
+        <div class="value ${doMes.saldo>=0?'pos':'neg'}">${fmt(doMes.saldo)}</div>
       </div>
     </div>`;
 }
@@ -1159,6 +1182,22 @@ function renderHistoricoGastos(){
   document.getElementById("histNextBtn").addEventListener("click", () => { histPage++; render(); });
 }
 
+function renderFluxo(){
+  const wrap = document.getElementById("fluxoWrap");
+  const fluxo = calcularFluxoPorMes();
+  if(fluxo.length === 0){
+    wrap.innerHTML = '<div class="empty">Sem dados ainda. Lance gastos e rendas primeiro.</div>';
+    return;
+  }
+  let html = '<table><thead><tr><th>Mês</th><th class="right">Entradas</th><th class="right">Saídas</th><th class="right">Saldo</th></tr></thead><tbody>';
+  [...fluxo].reverse().forEach(f => {
+    html += '<tr><td>' + f.mes + '</td><td class="right pos">' + fmt(f.entradas) + '</td><td class="right neg">' + fmt(f.saidas) +
+      '</td><td class="right ' + (f.saldo>=0?'pos':'neg') + '">' + fmt(f.saldo) + '</td></tr>';
+  });
+  html += '</tbody></table>';
+  wrap.innerHTML = html;
+}
+
 function renderFaturaResumoGastos(){
   const wrap = document.getElementById("faturaResumoWrap");
   const mapa = calcularFaturaPorCartao();
@@ -1210,44 +1249,33 @@ function calcularFaturaPorCartao(){
   return mapa;
 }
 
-let faturaTodosAberto = false;
-const FATURA_MESES_VISIVEIS = 3;
-function labelMesCurto(m){ const [a,mm] = m.split("-"); return MESES_NOMES[parseInt(mm,10)-1] + "/" + a.slice(2); }
 function renderFatura(){
   const wrap = document.getElementById("faturaCartaoWrap");
   const mapa = calcularFaturaPorCartao();
   const mesAtual = hoje().slice(0,7);
   const todosMeses = new Set();
   Object.values(mapa).forEach(porMes => Object.keys(porMes).forEach(m => { if(m >= mesAtual) todosMeses.add(m); }));
-  const mesesTodos = [...todosMeses].sort();
-  const meses = faturaTodosAberto ? mesesTodos : mesesTodos.slice(0, FATURA_MESES_VISIVEIS);
+  const meses = [...todosMeses].sort();
   const cartoes = Object.keys(mapa);
 
-  if(mesesTodos.length === 0){
+  if(meses.length === 0){
     wrap.innerHTML = '<div class="empty">Nenhuma compra em cartão lançada ainda.</div>';
     return;
   }
   let html = '<table><thead><tr><th>Mês</th>' + cartoes.map(c => '<th class="right">' + c.replace("Cartão ","") + '</th>').join("") + '<th class="right">Total</th></tr></thead><tbody>';
   meses.forEach(m => {
     let totalMes = 0;
-    let linha = '<tr><td>' + labelMesCurto(m) + '</td>';
+    let linha = '<tr><td>' + m + '</td>';
     cartoes.forEach(c => {
       const v = (mapa[c][m] || 0);
       totalMes += v;
-      linha += '<td class="right">' + (Math.abs(v) >= 0.005 ? fmt(v) : '<span class="muted">—</span>') + '</td>';
+      linha += '<td class="right">' + (v > 0 ? fmt(v) : '<span class="muted">—</span>') + '</td>';
     });
     linha += '<td class="right"><b>' + fmt(totalMes) + '</b></td></tr>';
     html += linha;
   });
   html += '</tbody></table>';
-  const escondidos = mesesTodos.length - FATURA_MESES_VISIVEIS;
-  if(escondidos > 0){
-    html += '<button type="button" class="toggle-hist" id="toggleFaturaTodos" style="margin-top:-12px;">' +
-      (faturaTodosAberto ? '▴ Mostrar só os próximos ' + FATURA_MESES_VISIVEIS + ' meses' : '▾ Ver todos os meses (+' + escondidos + ')') + '</button>';
-  }
   wrap.innerHTML = html;
-  const btnTodos = document.getElementById("toggleFaturaTodos");
-  if(btnTodos) btnTodos.addEventListener("click", () => { faturaTodosAberto = !faturaTodosAberto; renderFatura(); });
 }
 
 let mesesRendaAbertos = {};
@@ -1466,7 +1494,7 @@ function montarPainelConfigCartoes(){
     });
     render();
     await saveToSheet();
-    alert("Configuração salva na planilha. As faturas e os valores por mês já foram recalculados.");
+    alert("Configuração salva na planilha. Os fluxos de caixa e faturas futuras já foram recalculados.");
   });
 }
 
