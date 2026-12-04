@@ -121,12 +121,12 @@
   </form>
 
   <div class="subsection">
-    <h3>Gastos por categoria - Mês atual</h3>
+    <h3>Gastos por categoria - Mês atual (Caixa)</h3>
     <div class="card chart-box" id="graficoCategoriaWrap" style="margin-bottom:12px;"></div>
   </div>
 
   <div class="subsection">
-    <h3>Orçamento do Ano - Categoria x Mês (Competência)</h3>
+    <h3>Orçamento do Ano - Categoria x Mês (Caixa)</h3>
     <div id="matrizAnoNav" class="ano-nav"></div>
     <div id="matrizWrap" style="overflow-x:auto;"></div>
   </div>
@@ -547,6 +547,17 @@ function calcularFluxoPorMes(){
   }));
 }
 
+// Visão CAIXA (abas Gastos e Gráficos): cada gasto vira uma ou mais parcelas, cada uma no mês em que sai da conta.
+function itensCaixa(){
+  const lista = [];
+  gastos.forEach(g => {
+    parcelasDoGasto(g).forEach(p => {
+      lista.push({ mes: p.mes, valor: p.valor, id: g.id, categoria: g.categoria, subcategoria: g.subcategoria, formaPagamento: g.formaPagamento });
+    });
+  });
+  return lista;
+}
+
 function calcularComprometidoFuturo(){
   const mesAtual = hoje().slice(0,7);
   let total = 0;
@@ -592,7 +603,7 @@ function popularFiltrosGraficos(){
   const nomesMes = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
   function labelMes(m){ const [a,mm] = m.split("-"); return nomesMes[parseInt(mm,10)-1] + "/" + a; }
 
-  const mesesComDado = [...new Set(gastos.map(g => mesDe(g.data)))].sort().reverse();
+  const mesesComDado = [...new Set(itensCaixa().map(i => i.mes))].filter(m => m <= mesAtual).sort().reverse();
   if(!mesesComDado.includes(mesAtual)) mesesComDado.unshift(mesAtual);
 
   const selA = document.getElementById("g2_mesA");
@@ -620,6 +631,8 @@ function renderGraficosComparativos(){
 
   const mesA = document.getElementById("g2_mesA").value;
   const mesB = document.getElementById("g2_mesB").value;
+  const mesAtualG = hoje().slice(0,7);
+  const caixa = itensCaixa();
   const periodo = document.getElementById("g2_periodo").value;
   const categoriaFiltro = document.getElementById("g2_categoria").value;
 
@@ -630,11 +643,11 @@ function renderGraficosComparativos(){
   document.getElementById("g2_tituloFormaPagamento").textContent = "Por forma de pagamento: " + labelMes(mesA) + " x " + labelMes(mesB);
 
   // ---- 1) Barras horizontais do mês A (ranqueado, maior pro menor) ----
-  const gastosMesA = gastos.filter(g => mesDe(g.data) === mesA);
+  const gastosMesA = caixa.filter(i => i.mes === mesA);
   const porCategoriaA = {};
   gastosMesA.forEach(g => { porCategoriaA[g.categoria] = (porCategoriaA[g.categoria]||0) + g.valor; });
-  const totalMesA = Object.values(porCategoriaA).reduce((a,b)=>a+b, 0);
-  const listaBarras = Object.entries(porCategoriaA).sort((a,b) => b[1]-a[1]);
+  const totalMesA = Object.values(porCategoriaA).filter(v => v > 0).reduce((a,b)=>a+b, 0); // estornos não entram na %
+  const listaBarras = Object.entries(porCategoriaA).filter(([,v]) => v > 0).sort((a,b) => b[1]-a[1]);
   const maxBarra = Math.max(...listaBarras.map(([,v]) => v), 1);
   let htmlBarras = '';
   if(listaBarras.length === 0){
@@ -656,19 +669,19 @@ function renderGraficosComparativos(){
 
   // ---- 2) Evolução por mês (respeita período e categoria isolada) ----
   const totalPorMes = {};
-  gastos.forEach(g => {
-    if(categoriaFiltro && g.categoria !== categoriaFiltro) return;
-    const m = mesDe(g.data);
-    totalPorMes[m] = (totalPorMes[m]||0) + Number(g.valor);
+  caixa.forEach(i => {
+    if(categoriaFiltro && i.categoria !== categoriaFiltro) return;
+    if(i.mes > mesAtualG) return; // parcelas futuras não entram na evolução
+    totalPorMes[i.mes] = (totalPorMes[i.mes]||0) + Number(i.valor);
   });
   let mesesOrdenados = Object.keys(totalPorMes).sort();
   if(periodo !== "all"){
     mesesOrdenados = mesesOrdenados.slice(-parseInt(periodo,10));
   }
   const maxEvolucao = Math.max(...mesesOrdenados.map(m => totalPorMes[m]), 1);
-  let htmlEvolucao = '<div style="display:flex; align-items:flex-end; gap:8px; height:140px; padding:8px 4px; overflow-x:auto;">';
+  let htmlEvolucao = '<div style="display:flex; align-items:flex-end; gap:8px; height:170px; padding:8px 4px; overflow-x:auto;">';
   mesesOrdenados.forEach(m => {
-    const altura = Math.round((totalPorMes[m] / maxEvolucao) * 110);
+    const altura = Math.max(0, Math.round((totalPorMes[m] / maxEvolucao) * 110));
     htmlEvolucao += `<div style="flex:1; min-width:38px; text-align:center;">
       <div style="font-size:10px; color:#777; margin-bottom:4px;">${fmt(totalPorMes[m])}</div>
       <div style="background:#185FA5; border-radius:4px 4px 0 0; height:${altura}px;"></div>
@@ -679,7 +692,7 @@ function renderGraficosComparativos(){
   document.getElementById("graf2EvolucaoWrap").innerHTML = mesesOrdenados.length ? htmlEvolucao : '<div class="empty">Sem dados ainda.</div>';
 
   // ---- 3) Comparativo por categoria: mês A x mês B ----
-  const gastosMesB = gastos.filter(g => mesDe(g.data) === mesB);
+  const gastosMesB = caixa.filter(i => i.mes === mesB);
   const porCategoriaB = {};
   gastosMesB.forEach(g => { porCategoriaB[g.categoria] = (porCategoriaB[g.categoria]||0) + g.valor; });
   const todasCategorias = [...new Set([...Object.keys(porCategoriaA), ...Object.keys(porCategoriaB)])]
@@ -696,12 +709,12 @@ function renderGraficosComparativos(){
         <div style="font-size:13px; margin-bottom:3px;">${cat}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
           <div style="width:56px; font-size:11px; color:#aaa;">${labelMes(mesB)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vB/maxComparativo*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vB/maxComparativo*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; color:#777;">${fmt(vB)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
           <div style="width:56px; font-size:11px; color:#185FA5;">${labelMes(mesA)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vA/maxComparativo*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vA/maxComparativo*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; font-weight:600;">${fmt(vA)}</div>
         </div>
       </div>`;
@@ -738,10 +751,10 @@ function renderGraficosComparativos(){
 
   // ---- 5) Renda x gasto ao longo do tempo ----
   const gastoPorMes = {};
-  gastos.forEach(g => { const m = mesDe(g.data); gastoPorMes[m] = (gastoPorMes[m]||0) + Number(g.valor); });
+  caixa.forEach(i => { if(i.mes > mesAtualG) return; gastoPorMes[i.mes] = (gastoPorMes[i.mes]||0) + Number(i.valor); });
   const rendaPorMes = {};
   renda.forEach(r => { const m = mesDe(r.data); rendaPorMes[m] = (rendaPorMes[m]||0) + Number(r.valor); });
-  let mesesRG = [...new Set([...Object.keys(gastoPorMes), ...Object.keys(rendaPorMes)])].sort();
+  let mesesRG = [...new Set([...Object.keys(gastoPorMes), ...Object.keys(rendaPorMes)])].filter(m => m <= mesAtualG).sort();
   if(periodo !== "all"){ mesesRG = mesesRG.slice(-parseInt(periodo,10)); }
   const maxRG = Math.max(...mesesRG.map(m => Math.max(gastoPorMes[m]||0, rendaPorMes[m]||0)), 1);
   let htmlRG = '';
@@ -758,11 +771,11 @@ function renderGraficosComparativos(){
       htmlRG += `<div style="margin-bottom:10px;">
         <div style="font-size:12px; margin-bottom:3px;">${labelMes(m)}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${(vR/maxRG*100)}%; background:#0F6E56; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${Math.max(0, vR/maxRG*100)}%; background:#0F6E56; height:100%; border-radius:4px;"></div></div>
           <div style="width:90px; text-align:right; font-size:11px; color:#0F6E56;">${fmt(vR)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${(vG/maxRG*100)}%; background:#c0392b; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${Math.max(0, vG/maxRG*100)}%; background:#c0392b; height:100%; border-radius:4px;"></div></div>
           <div style="width:90px; text-align:right; font-size:11px; color:#c0392b;">${fmt(vG)}</div>
         </div>
       </div>`;
@@ -788,12 +801,12 @@ function renderGraficosComparativos(){
         <div style="font-size:13px; margin-bottom:3px;">${f}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
           <div style="width:56px; font-size:11px; color:#aaa;">${labelMes(mesB)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vB/maxForma*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vB/maxForma*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; color:#777;">${fmt(vB)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
           <div style="width:56px; font-size:11px; color:#185FA5;">${labelMes(mesA)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vA/maxForma*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vA/maxForma*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; font-weight:600;">${fmt(vA)}</div>
         </div>
       </div>`;
@@ -952,15 +965,16 @@ function renderApresentacao(){
 
 function renderResumoGastos(){
   const mesAtual = hoje().slice(0,7);
-  const gastosMes = gastos.filter(g => mesDe(g.data) === mesAtual);
-  const totalMes = gastosMes.reduce((a,g) => a + g.valor, 0);
+  const itensMes = itensCaixa().filter(i => i.mes === mesAtual);
+  const totalMes = itensMes.reduce((a,i) => a + i.valor, 0);
+  const qtdMes = new Set(itensMes.map(i => i.id)).size;
   const comprometido = calcularComprometidoFuturo();
   document.getElementById("summaryWrap").innerHTML = `
     <div class="summary">
       <div class="card">
-        <div class="label">Gasto este mês (competência)</div>
+        <div class="label">Gasto este mês (caixa)</div>
         <div class="value">${fmt(totalMes)}</div>
-        <div class="hint">${gastosMes.length} lançamento(s)</div>
+        <div class="hint">${qtdMes} lançamento(s) com valor neste mês</div>
       </div>
       <div class="card">
         <div class="label">Comprometido em faturas futuras</div>
@@ -1009,10 +1023,10 @@ function renderResumoRenda(){
 
 function renderGraficoCategoriaMes(){
   const mesAtual = hoje().slice(0,7);
-  const gastosMes = gastos.filter(g => mesDe(g.data) === mesAtual);
+  const itensMes = itensCaixa().filter(i => i.mes === mesAtual);
   const porCategoria = {};
-  gastosMes.forEach(g => { porCategoria[g.categoria] = (porCategoria[g.categoria]||0) + g.valor; });
-  const lista = Object.entries(porCategoria).sort((a,b) => b[1]-a[1]);
+  itensMes.forEach(i => { porCategoria[i.categoria] = (porCategoria[i.categoria]||0) + i.valor; });
+  const lista = Object.entries(porCategoria).filter(([,v]) => v > 0).sort((a,b) => b[1]-a[1]);
   const dadosGrafico = lista.map(([cat, val], i) => ({ nome: cat, valor: val, cor: corParaCategoria(cat, i) }));
   desenharGraficoPizza("graficoCategoriaWrap", dadosGrafico);
 }
@@ -1030,9 +1044,9 @@ function renderMatrizCategoriaMes(){
   });
   const subcategoriasExtras = {}; // categoria -> Set de subcategorias "Outra" digitadas
 
-  gastos.forEach(g => {
-    if(mesDe(g.data).slice(0,4) !== ano) return;
-    const mesIdx = parseInt(String(g.data).slice(5,7), 10) - 1;
+  itensCaixa().forEach(g => {
+    if(String(g.mes).slice(0,4) !== ano) return;
+    const mesIdx = parseInt(String(g.mes).slice(5,7), 10) - 1;
     if(isNaN(mesIdx) || mesIdx < 0 || mesIdx > 11) return;
     if(!soma[g.categoria]) return;
     if(!soma[g.categoria][g.subcategoria]){
@@ -1055,10 +1069,10 @@ function renderMatrizCategoriaMes(){
     todasSubs.forEach(sub => {
       const valores = soma[cat][sub] || Array(12).fill(0);
       const totalSub = valores.reduce((a,v)=>a+v,0);
-      if(totalSub === 0) return; // esconde subcategoria sem lançamento, deixa a matriz limpa
+      if(valores.every(v => Math.abs(v) < 0.005)) return; // esconde subcategoria sem lançamento, deixa a matriz limpa
       valores.forEach((v,i) => totalCatMes[i] += v);
       linhasSub += '<tr><td class="subcategoria">' + sub + '</td>' +
-        valores.map(v => '<td class="right">' + (v>0?fmtCompacto(v):'<span class="muted">—</span>') + '</td>').join("") +
+        valores.map(v => '<td class="right">' + (Math.abs(v)>=0.005?fmtCompacto(v):'<span class="muted">—</span>') + '</td>').join("") +
         '<td class="right">' + fmtCompacto(totalSub) + '</td></tr>';
     });
     const totalCatAno = totalCatMes.reduce((a,v)=>a+v,0);
@@ -1066,7 +1080,7 @@ function renderMatrizCategoriaMes(){
     html += '<tr class="categoria-header"><td>' + cat + '</td>' + MESES_NOMES.map(()=>'<td></td>').join("") + '<td></td></tr>';
     html += linhasSub;
     html += '<tr class="categoria-total"><td>Total ' + cat + '</td>' +
-      totalCatMes.map(v => '<td class="right">' + (v>0?fmtCompacto(v):'<span class="muted">—</span>') + '</td>').join("") +
+      totalCatMes.map(v => '<td class="right">' + (Math.abs(v)>=0.005?fmtCompacto(v):'<span class="muted">—</span>') + '</td>').join("") +
       '<td class="right">' + fmtCompacto(totalCatAno) + '</td></tr>';
   });
 
