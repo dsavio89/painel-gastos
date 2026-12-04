@@ -547,12 +547,12 @@ function calcularFluxoPorMes(){
   }));
 }
 
-// Visão CAIXA da aba Gastos: cada gasto vira uma ou mais parcelas, cada uma no mês em que sai da conta.
+// Visão CAIXA (abas Gastos e Gráficos): cada gasto vira uma ou mais parcelas, cada uma no mês em que sai da conta.
 function itensCaixa(){
   const lista = [];
   gastos.forEach(g => {
     parcelasDoGasto(g).forEach(p => {
-      lista.push({ mes: p.mes, valor: p.valor, id: g.id, categoria: g.categoria, subcategoria: g.subcategoria });
+      lista.push({ mes: p.mes, valor: p.valor, id: g.id, categoria: g.categoria, subcategoria: g.subcategoria, formaPagamento: g.formaPagamento });
     });
   });
   return lista;
@@ -603,7 +603,7 @@ function popularFiltrosGraficos(){
   const nomesMes = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
   function labelMes(m){ const [a,mm] = m.split("-"); return nomesMes[parseInt(mm,10)-1] + "/" + a; }
 
-  const mesesComDado = [...new Set(gastos.map(g => mesDe(g.data)))].sort().reverse();
+  const mesesComDado = [...new Set(itensCaixa().map(i => i.mes))].filter(m => m <= mesAtual).sort().reverse();
   if(!mesesComDado.includes(mesAtual)) mesesComDado.unshift(mesAtual);
 
   const selA = document.getElementById("g2_mesA");
@@ -631,6 +631,8 @@ function renderGraficosComparativos(){
 
   const mesA = document.getElementById("g2_mesA").value;
   const mesB = document.getElementById("g2_mesB").value;
+  const mesAtualG = hoje().slice(0,7);
+  const caixa = itensCaixa();
   const periodo = document.getElementById("g2_periodo").value;
   const categoriaFiltro = document.getElementById("g2_categoria").value;
 
@@ -641,11 +643,11 @@ function renderGraficosComparativos(){
   document.getElementById("g2_tituloFormaPagamento").textContent = "Por forma de pagamento: " + labelMes(mesA) + " x " + labelMes(mesB);
 
   // ---- 1) Barras horizontais do mês A (ranqueado, maior pro menor) ----
-  const gastosMesA = gastos.filter(g => mesDe(g.data) === mesA);
+  const gastosMesA = caixa.filter(i => i.mes === mesA);
   const porCategoriaA = {};
   gastosMesA.forEach(g => { porCategoriaA[g.categoria] = (porCategoriaA[g.categoria]||0) + g.valor; });
-  const totalMesA = Object.values(porCategoriaA).reduce((a,b)=>a+b, 0);
-  const listaBarras = Object.entries(porCategoriaA).sort((a,b) => b[1]-a[1]);
+  const totalMesA = Object.values(porCategoriaA).filter(v => v > 0).reduce((a,b)=>a+b, 0); // estornos não entram na %
+  const listaBarras = Object.entries(porCategoriaA).filter(([,v]) => v > 0).sort((a,b) => b[1]-a[1]);
   const maxBarra = Math.max(...listaBarras.map(([,v]) => v), 1);
   let htmlBarras = '';
   if(listaBarras.length === 0){
@@ -667,19 +669,19 @@ function renderGraficosComparativos(){
 
   // ---- 2) Evolução por mês (respeita período e categoria isolada) ----
   const totalPorMes = {};
-  gastos.forEach(g => {
-    if(categoriaFiltro && g.categoria !== categoriaFiltro) return;
-    const m = mesDe(g.data);
-    totalPorMes[m] = (totalPorMes[m]||0) + Number(g.valor);
+  caixa.forEach(i => {
+    if(categoriaFiltro && i.categoria !== categoriaFiltro) return;
+    if(i.mes > mesAtualG) return; // parcelas futuras não entram na evolução
+    totalPorMes[i.mes] = (totalPorMes[i.mes]||0) + Number(i.valor);
   });
   let mesesOrdenados = Object.keys(totalPorMes).sort();
   if(periodo !== "all"){
     mesesOrdenados = mesesOrdenados.slice(-parseInt(periodo,10));
   }
   const maxEvolucao = Math.max(...mesesOrdenados.map(m => totalPorMes[m]), 1);
-  let htmlEvolucao = '<div style="display:flex; align-items:flex-end; gap:8px; height:140px; padding:8px 4px; overflow-x:auto;">';
+  let htmlEvolucao = '<div style="display:flex; align-items:flex-end; gap:8px; height:170px; padding:8px 4px; overflow-x:auto;">';
   mesesOrdenados.forEach(m => {
-    const altura = Math.round((totalPorMes[m] / maxEvolucao) * 110);
+    const altura = Math.max(0, Math.round((totalPorMes[m] / maxEvolucao) * 110));
     htmlEvolucao += `<div style="flex:1; min-width:38px; text-align:center;">
       <div style="font-size:10px; color:#777; margin-bottom:4px;">${fmt(totalPorMes[m])}</div>
       <div style="background:#185FA5; border-radius:4px 4px 0 0; height:${altura}px;"></div>
@@ -690,7 +692,7 @@ function renderGraficosComparativos(){
   document.getElementById("graf2EvolucaoWrap").innerHTML = mesesOrdenados.length ? htmlEvolucao : '<div class="empty">Sem dados ainda.</div>';
 
   // ---- 3) Comparativo por categoria: mês A x mês B ----
-  const gastosMesB = gastos.filter(g => mesDe(g.data) === mesB);
+  const gastosMesB = caixa.filter(i => i.mes === mesB);
   const porCategoriaB = {};
   gastosMesB.forEach(g => { porCategoriaB[g.categoria] = (porCategoriaB[g.categoria]||0) + g.valor; });
   const todasCategorias = [...new Set([...Object.keys(porCategoriaA), ...Object.keys(porCategoriaB)])]
@@ -707,12 +709,12 @@ function renderGraficosComparativos(){
         <div style="font-size:13px; margin-bottom:3px;">${cat}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
           <div style="width:56px; font-size:11px; color:#aaa;">${labelMes(mesB)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vB/maxComparativo*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vB/maxComparativo*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; color:#777;">${fmt(vB)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
           <div style="width:56px; font-size:11px; color:#185FA5;">${labelMes(mesA)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vA/maxComparativo*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vA/maxComparativo*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; font-weight:600;">${fmt(vA)}</div>
         </div>
       </div>`;
@@ -749,10 +751,10 @@ function renderGraficosComparativos(){
 
   // ---- 5) Renda x gasto ao longo do tempo ----
   const gastoPorMes = {};
-  gastos.forEach(g => { const m = mesDe(g.data); gastoPorMes[m] = (gastoPorMes[m]||0) + Number(g.valor); });
+  caixa.forEach(i => { if(i.mes > mesAtualG) return; gastoPorMes[i.mes] = (gastoPorMes[i.mes]||0) + Number(i.valor); });
   const rendaPorMes = {};
   renda.forEach(r => { const m = mesDe(r.data); rendaPorMes[m] = (rendaPorMes[m]||0) + Number(r.valor); });
-  let mesesRG = [...new Set([...Object.keys(gastoPorMes), ...Object.keys(rendaPorMes)])].sort();
+  let mesesRG = [...new Set([...Object.keys(gastoPorMes), ...Object.keys(rendaPorMes)])].filter(m => m <= mesAtualG).sort();
   if(periodo !== "all"){ mesesRG = mesesRG.slice(-parseInt(periodo,10)); }
   const maxRG = Math.max(...mesesRG.map(m => Math.max(gastoPorMes[m]||0, rendaPorMes[m]||0)), 1);
   let htmlRG = '';
@@ -769,11 +771,11 @@ function renderGraficosComparativos(){
       htmlRG += `<div style="margin-bottom:10px;">
         <div style="font-size:12px; margin-bottom:3px;">${labelMes(m)}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${(vR/maxRG*100)}%; background:#0F6E56; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${Math.max(0, vR/maxRG*100)}%; background:#0F6E56; height:100%; border-radius:4px;"></div></div>
           <div style="width:90px; text-align:right; font-size:11px; color:#0F6E56;">${fmt(vR)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${(vG/maxRG*100)}%; background:#c0392b; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:9px;"><div style="width:${Math.max(0, vG/maxRG*100)}%; background:#c0392b; height:100%; border-radius:4px;"></div></div>
           <div style="width:90px; text-align:right; font-size:11px; color:#c0392b;">${fmt(vG)}</div>
         </div>
       </div>`;
@@ -799,12 +801,12 @@ function renderGraficosComparativos(){
         <div style="font-size:13px; margin-bottom:3px;">${f}</div>
         <div style="display:flex; align-items:center; gap:6px; margin-bottom:2px;">
           <div style="width:56px; font-size:11px; color:#aaa;">${labelMes(mesB)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vB/maxForma*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vB/maxForma*100)}%; background:#c9c9c3; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; color:#777;">${fmt(vB)}</div>
         </div>
         <div style="display:flex; align-items:center; gap:6px;">
           <div style="width:56px; font-size:11px; color:#185FA5;">${labelMes(mesA)}</div>
-          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${(vA/maxForma*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
+          <div style="flex:1; background:#f0f0ee; border-radius:4px; height:10px;"><div style="width:${Math.max(0, vA/maxForma*100)}%; background:#185FA5; height:100%; border-radius:4px;"></div></div>
           <div style="width:80px; text-align:right; font-size:12px; font-weight:600;">${fmt(vA)}</div>
         </div>
       </div>`;
